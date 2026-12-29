@@ -148,10 +148,9 @@ pub fn draw(s: State, mut v: ui.View<Msg>) {
 pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Process } {
     let state = open(bloodnotes.notes_path())
     provide { ui.WindowHost } {
-        ui.run("bloodnotes", 440.0, 560.0, move state, draw, |mut s, move msg, move cmds| {
-            let out = on(mut s, move msg, move cmds)
+        ui.app.run("bloodnotes", 440.0, 560.0, move state, draw, |mut s, move msg, mut _cmds| {
+            let _ = on(mut s, move msg, ui.Cmds.new<Msg>())
             persist(mut s)
-            out
         })
     }
 }
