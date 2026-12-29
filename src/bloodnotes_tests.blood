@@ -47,13 +47,36 @@ test "the CLI adds, lists, finishes and removes notes in MemFs" {
     }
 }
 
+/// True when `run` refuses `args` with a `CliError` (bad user input).
+priv fn rejects(args: Vec<str>) -> bool needs { std.sys.Fs } {
+    try {
+        let _ = bloodnotes.run(args, FILE)?
+        false
+    } catch {
+        bloodnotes.CliError { .. } => true,
+        _ => false,
+    }
+}
+
+/// True when loading the notes file fails with `std.json.Bad`.
+priv fn load_is_bad_json() -> bool needs { std.sys.Fs } {
+    try {
+        let _ = bloodnotes.load(FILE)?
+        false
+    } catch {
+        std.json.Bad { .. } => true,
+        _ => false,
+    }
+}
+
 test "the CLI rejects bad input" {
     provide { std.sys.MemFs } {
-        assert (try bloodnotes.run(["frobnicate"], FILE)).is_err()
-        assert (try bloodnotes.run(["add"], FILE)).is_err()
-        assert (try bloodnotes.run(["done"], FILE)).is_err()
-        assert (try bloodnotes.run(["done", "abc"], FILE)).is_err()
-        assert (try bloodnotes.run(["remove", "42"], FILE)).is_err()
+        assert rejects(["frobnicate"])
+        assert rejects(["add"])
+        assert rejects(["done"])
+        assert rejects(["done", "abc"])
+        assert rejects(["remove", "42"])
+        assert !rejects(["list"])
         assert bloodnotes.run([], FILE)?.contains("Usage:")
     }
 }
@@ -61,7 +84,7 @@ test "the CLI rejects bad input" {
 test "a corrupt notes file is reported" {
     provide { std.sys.MemFs } {
         std.sys.Fs.write(FILE, b"not json")?
-        assert (try bloodnotes.load(FILE)).is_err()
+        assert load_is_bad_json()
     }
 }
 
