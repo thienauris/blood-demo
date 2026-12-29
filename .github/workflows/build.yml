@@ -37,8 +37,12 @@ jobs:
       - name: Blood version
         run: blood --version
 
-      - name: Test
-        run: blood test
+      - name: Test (CLI and store)
+        run: blood test src
+
+      - name: Test (GUI update logic, headless, optional on Linux)
+        continue-on-error: true
+        run: blood test gui
 
       - name: Build (linux-x64)
         run: |
@@ -100,9 +104,9 @@ jobs:
           clang --version
           lld-link --version
 
-      - name: Test
+      - name: Test (CLI and store)
         shell: pwsh
-        run: blood test
+        run: blood test src
 
       - name: Build (windows-x64)
         shell: pwsh
@@ -125,3 +129,85 @@ jobs:
         with:
           name: bloodnotes-windows-x64
           path: dist/bloodnotes.exe
+
+  windows-ui:
+    name: Windows x64 GUI (bloodnotes-ui, experimental)
+    runs-on: windows-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up MSVC developer environment
+        uses: ilammy/msvc-dev-cmd@v1
+        with:
+          arch: amd64
+
+      - name: Cache Blood toolchain
+        id: cache-blood
+        uses: actions/cache@v4
+        with:
+          path: ${{ runner.temp }}\blood
+          key: blood-${{ env.BLOOD_VERSION }}-windows-x86_64
+
+      - name: Install Blood ${{ env.BLOOD_VERSION }}
+        if: steps.cache-blood.outputs.cache-hit != 'true'
+        shell: pwsh
+        run: |
+          $script = Join-Path $env:RUNNER_TEMP 'install.ps1'
+          Invoke-WebRequest -UseBasicParsing "https://raw.githubusercontent.com/anomalyco/blood/v$($env:BLOOD_VERSION)/tools/install/install.ps1" -OutFile $script
+          & $script -Version $env:BLOOD_VERSION -InstallRoot (Join-Path $env:RUNNER_TEMP 'blood') -NoPathUpdate
+
+      - name: Put Blood and LLVM on PATH
+        shell: pwsh
+        run: |
+          Join-Path $env:RUNNER_TEMP 'blood\bin' | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
+          'C:\Program Files\LLVM\bin' | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
+
+      - name: Tool versions
+        shell: pwsh
+        run: |
+          blood --version
+          clang --version
+
+      - name: Test (GUI update logic, headless)
+        shell: pwsh
+        run: |
+          blood test gui
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Build bloodnotes-ui.exe
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force dist | Out-Null
+          blood build bloodnotes_ui.main -o dist\bloodnotes-ui.exe
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          Get-Item dist\bloodnotes-ui.exe | Format-Table Name, Length
+
+      - name: List DLL imports
+        shell: pwsh
+        run: dumpbin /nologo /dependents dist\bloodnotes-ui.exe
+
+      - name: Launch smoke test (does a window open?)
+        shell: pwsh
+        continue-on-error: true
+        run: |
+          $env:BLOODNOTES_FILE = Join-Path $env:RUNNER_TEMP 'ui-notes.json'
+          $p = Start-Process -FilePath .\dist\bloodnotes-ui.exe -PassThru
+          $hwnd = 0
+          for ($i = 0; $i -lt 20 -and $hwnd -eq 0 -and -not $p.HasExited; $i++) {
+            Start-Sleep -Milliseconds 500
+            $p.Refresh()
+            $hwnd = $p.MainWindowHandle
+          }
+          if ($p.HasExited) {
+            Write-Host "bloodnotes-ui exited early with code $($p.ExitCode)"
+            exit 1
+          }
+          Write-Host "main window handle: $hwnd, title: '$($p.MainWindowTitle)'"
+          Stop-Process -Id $p.Id -Force
+          if ($hwnd -eq 0) { exit 1 }
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: bloodnotes-ui-windows-x64
+          path: dist/bloodnotes-ui.exe

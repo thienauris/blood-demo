@@ -1,0 +1,157 @@
+/// bloodnotes_ui: the bloodnotes list in a window. Add, finish and remove notes; every change
+/// is written to the same JSON file the CLI uses.
+namespace bloodnotes_ui
+
+/// What the user did.
+pub enum Msg {
+    /// The text in the input changed.
+    Edit { change: ui.FieldChange }
+    /// Add the input text as a new note.
+    Add
+    /// Flip the done mark of a note.
+    Toggle(u64)
+    /// Remove a note.
+    Remove(u64)
+}
+
+/// Everything the window shows.
+pub struct State {
+    pub store: bloodnotes.Store = bloodnotes.Store.new()
+    pub input: ui.TextField = ui.TextField {}
+    /// The notes file.
+    pub path: str = ""
+    /// The store changed since it was last written.
+    pub dirty: bool = false
+    /// The file could not be read, so it is never overwritten.
+    pub locked: bool = false
+    /// Shown in the footer when reading or writing failed.
+    pub error: str = ""
+}
+
+/// "N open, M done".
+pub fn counts(s: bloodnotes.Store) -> str {
+    let done = s.done_count()
+    "${s.notes.len() - done} open, $done done"
+}
+
+/// Applies one message. Pure: it only marks the state dirty; `persist` writes it.
+pub fn on(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> {
+    match msg {
+        Msg.Edit { change } => {
+            let _ = s.input.apply_change(change)
+        }
+        Msg.Add => {
+            let text = s.input.value.trim()
+            if !text.is_empty() {
+                let _ = s.store.add(text)
+                s.input.set("")
+                s.dirty = true
+            }
+        }
+        Msg.Toggle(id) => {
+            if s.store.toggle(id) {
+                s.dirty = true
+            }
+        }
+        Msg.Remove(id) => {
+            if s.store.remove(id) {
+                s.dirty = true
+            }
+        }
+    }
+    move cmds
+}
+
+/// Opens the notes at `path`. A file that cannot be read leaves the window empty and locked.
+pub fn open(path: str) -> State needs { std.sys.Fs } {
+    try {
+        let store = bloodnotes.load(path)?
+        State { store, path: path.clone() }
+    } catch {
+        _ => State { path: path.clone(), locked: true, error: "Could not read $path, so changes are not saved." },
+    }
+}
+
+/// Writes the store when it changed.
+pub fn persist(mut s: State) needs { std.sys.Fs } {
+    if !s.dirty || s.locked {
+        return
+    }
+    s.dirty = false
+    if saved(s.path, s.store) {
+        s.error = ""
+    } else {
+        s.error = "Could not save ${s.path}."
+    }
+}
+
+/// True when `store` was written to `path`.
+priv fn saved(path: str, store: bloodnotes.Store) -> bool needs { std.sys.Fs } {
+    try {
+        bloodnotes.save(path, store)?
+        true
+    } catch {
+        _ => false,
+    }
+}
+
+priv fn edit(move change: ui.FieldChange) -> Msg {
+    Msg.Edit { change: move change }
+}
+
+/// The window: title, input row, the notes, and a footer with the counts.
+pub fn draw(s: State, mut v: ui.View<Msg>) {
+    let t = ui.Theme.dark()
+    let root = v.style(ui.Style { bg: .Some(t.bg), pad: ui.Insets.all(24.0) })
+    let title = v.style(ui.Style { font: ui.Font.sized(20.0, ui.FACE_SEMIBOLD) })
+    let muted = v.style(ui.Style { color: .Some(t.muted) })
+    let card = v.style(ui.Style {
+        radius: 12.0, corners: .Squircle, bg: .Some(t.surface)
+        border_w: 1.0, border: .Some(t.border), clip_children: true
+    })
+    let blank = s.input.value.trim().is_empty()
+    let add = ui.kit.ButtonStyle { kind: .Primary, disabled: blank }
+    let remove = ui.kit.ButtonStyle { kind: .Ghost, size: .Sm }
+    v.col("root", ui.Box { h: .Fill, gap: 16.0, style: root }) { mut v =>
+        v.text("title", "bloodnotes", title)
+        v.row("new", ui.Box { gap: 8.0, align: .Center }) { mut v =>
+            ui.kit.field(mut v, "input", "New note", s.input, .Dark, edit)
+            ui.kit.button(mut v, "add", "Add", add, .Dark, Msg.Add)
+        }
+        v.key(ui.KeyIn.Enter, ui.Mods {}, Msg.Add)
+        v.col("card", ui.Box { h: .Fill, style: card }) { mut v =>
+            v.scroll("list", ui.Box { h: .Fill }) { mut v =>
+                if s.store.notes.is_empty() {
+                    v.col("empty", ui.Box { pad: ui.Insets.all(16.0) }) { mut v =>
+                        v.text("hint", "No notes yet. Type one above and press Add.", muted)
+                    }
+                }
+                let first = true
+                for n in s.store.notes {
+                    if !first {
+                        ui.kit.divider_h(mut v, "d${n.id}", .Dark)
+                    }
+                    first = false
+                    v.row_ix(n.id, ui.Box { align: .Center, gap: 8.0, pad: ui.Insets.xy(12.0, 0.0) }) { mut v =>
+                        ui.kit.switch(mut v, "done", n.text, n.done, Msg.Toggle(n.id), .Dark)
+                        ui.kit.button(mut v, "remove", "Remove", remove, .Dark, Msg.Remove(n.id))
+                    }
+                }
+            }
+        }
+        let footer = if s.error.is_empty() { counts(s.store) } else { s.error.clone() }
+        v.text("footer", footer, muted)
+    }
+}
+
+/// Opens the window over `bloodnotes.notes_path()`; returns 0 when closed, 2 if no window.
+pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Process } {
+    let state = open(bloodnotes.notes_path())
+    provide { ui.WindowHost } {
+        ui.run("bloodnotes", 440.0, 560.0, move state, draw, |mut s, move msg, move cmds| {
+            let out = on(mut s, move msg, move cmds)
+            persist(mut s)
+            out
+        })
+    }
+}

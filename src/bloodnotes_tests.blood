@@ -18,6 +18,16 @@ test "add, done and remove update the store" {
     assert s.add("third") == 3
 }
 
+test "toggle flips the done mark both ways" {
+    let s = bloodnotes.Store.new()
+    let _ = s.add("a")
+    assert s.toggle(1)
+    assert s.done_count() == 1
+    assert s.toggle(1)
+    assert s.done_count() == 0
+    assert !s.toggle(9)
+}
+
 test "an empty store renders a hint" {
     assert bloodnotes.render(bloodnotes.Store.new()).starts_with("No notes yet.")
 }

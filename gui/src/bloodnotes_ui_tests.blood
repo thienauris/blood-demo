@@ -1,0 +1,105 @@
+/// Tests for the window's update logic. No window opens: `on` is called directly, and one test
+/// drives `draw` and `on` through a headless scene.
+namespace bloodnotes_ui_tests
+
+const FILE: str = "/notes.json"
+
+/// Sends `msg` to `s` the way the window would.
+priv fn send(mut s: bloodnotes_ui.State, move msg: bloodnotes_ui.Msg) {
+    let _ = bloodnotes_ui.on(mut s, move msg, ui.Cmds.new<bloodnotes_ui.Msg>())
+}
+
+/// Puts `text` into the input, as if the user pasted it.
+priv fn type_text(mut s: bloodnotes_ui.State, text: str) {
+    let change = ui.FieldChange { operation: .Paste, text: text.clone(), selection: s.input.selection }
+    send(mut s, bloodnotes_ui.Msg.Edit { change })
+}
+
+test "typing and Add create a note and clear the input" {
+    let s = bloodnotes_ui.State {}
+    type_text(mut s, "  buy milk  ")
+    assert s.input.value == "  buy milk  "
+    assert !s.dirty
+    send(mut s, .Add)
+    assert s.store.notes.len() == 1
+    assert s.store.notes[0].text == "buy milk"
+    assert s.input.value == ""
+    assert s.dirty
+}
+
+test "Add with a blank input does nothing" {
+    let s = bloodnotes_ui.State {}
+    send(mut s, .Add)
+    type_text(mut s, "   ")
+    send(mut s, .Add)
+    assert s.store.notes.is_empty()
+    assert !s.dirty
+}
+
+test "Toggle and Remove change the store and the counts" {
+    let s = bloodnotes_ui.State {}
+    type_text(mut s, "one")
+    send(mut s, .Add)
+    type_text(mut s, "two")
+    send(mut s, .Add)
+    assert bloodnotes_ui.counts(s.store) == "2 open, 0 done"
+    send(mut s, .Toggle(2))
+    assert bloodnotes_ui.counts(s.store) == "1 open, 1 done"
+    send(mut s, .Toggle(2))
+    send(mut s, .Toggle(1))
+    assert bloodnotes_ui.counts(s.store) == "1 open, 1 done"
+    send(mut s, .Remove(1))
+    assert bloodnotes_ui.counts(s.store) == "1 open, 0 done"
+    assert s.store.notes[0].id == 2
+}
+
+test "messages for unknown notes leave the state clean" {
+    let s = bloodnotes_ui.State {}
+    send(mut s, .Toggle(7))
+    send(mut s, .Remove(7))
+    assert !s.dirty
+}
+
+test "persist writes the CLI's file format" {
+    provide { std.sys.MemFs } {
+        let s = bloodnotes_ui.open(FILE)
+        assert !s.locked
+        type_text(mut s, "shared note")
+        send(mut s, .Add)
+        send(mut s, .Toggle(1))
+        bloodnotes_ui.persist(mut s)
+        assert !s.dirty
+        assert s.error == ""
+        assert bloodnotes.run(["list"], FILE)? == "1. [x] shared note\n"
+        let again = bloodnotes_ui.open(FILE)
+        assert again.store == s.store
+    }
+}
+
+test "a corrupt file locks the window and is never overwritten" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.write(FILE, b"not json")?
+        let s = bloodnotes_ui.open(FILE)
+        assert s.locked
+        assert !s.error.is_empty()
+        type_text(mut s, "x")
+        send(mut s, .Add)
+        bloodnotes_ui.persist(mut s)
+        assert std.sys.Fs.read_text(FILE)? == "not json"
+    }
+}
+
+test "clicking Remove in a headless window removes the note" {
+    let s = bloodnotes_ui.State {}
+    type_text(mut s, "first")
+    send(mut s, .Add)
+    type_text(mut s, "second")
+    send(mut s, .Add)
+    let w = ui.Scene.open<bloodnotes_ui.Msg>(64, 440.0, 560.0)
+    let sh = ui.FakeShell {}
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, bloodnotes_ui.draw)
+    let row = ui.key("root").child("card").child("list").index(1)
+    w.input_with(mut s, .Activate { id: row.child("remove") }, bloodnotes_ui.draw, bloodnotes_ui.on)
+    assert s.store.notes.len() == 1
+    assert s.store.notes[0].text == "second"
+}

@@ -21,7 +21,7 @@ pub struct CliError {
     pub msg: str
 }
 
-/// The file used when `BLOODNOTES_FILE` is not set.
+/// The file name used when `BLOODNOTES_FILE` is not set.
 pub const DEFAULT_FILE: str = "bloodnotes.json"
 
 /// The text printed by `bloodnotes help`.
@@ -37,7 +37,7 @@ pub fn help_text() -> str {
       bloodnotes stats           Show how many notes are open and done
       bloodnotes help            Show this help
 
-    Notes are stored in ./bloodnotes.json (override with BLOODNOTES_FILE).
+    Notes are stored in bloodnotes.json next to the program (override with BLOODNOTES_FILE).
 
     """
 }
@@ -60,6 +60,17 @@ pub fn Store.mark_done(mut s: Store, id: u64) -> bool {
     for n in mut s.notes {
         if n.id == id {
             n.done = true
+            return true
+        }
+    }
+    false
+}
+
+/// Flips the done mark of note `id`; false when there is no such note.
+pub fn Store.toggle(mut s: Store, id: u64) -> bool {
+    for n in mut s.notes {
+        if n.id == id {
+            n.done = !n.done
             return true
         }
     }
@@ -103,6 +114,28 @@ pub fn render(s: Store) -> str {
         out.push("${n.id}. $mark ${n.text}\n")
     }
     out
+}
+
+/// Where the notes live: `BLOODNOTES_FILE` when set, else `bloodnotes.json` next to the
+/// running program (or in the working directory when the program's path is unknown).
+/// The CLI and the GUI both use this, so they share one file.
+pub fn notes_path() -> str needs { std.sys.Env, std.sys.Process } {
+    if std.sys.Env.var("BLOODNOTES_FILE") is .Some(p) {
+        return p
+    }
+    beside_program(DEFAULT_FILE)
+}
+
+/// `name` in the directory of the running program.
+priv fn beside_program(name: str) -> str needs { std.sys.Process } {
+    let flavor = std.path.host_flavor()
+    try {
+        let exe = std.sys.Process.self_path()?
+        let dir = std.path.parent_in(flavor, exe)?
+        std.path.join_in(flavor, dir, name)
+    } catch {
+        _ => name.clone(),
+    }
 }
 
 /// Reads the store at `path`; a missing file is an empty store.
@@ -181,8 +214,8 @@ pub fn run(args: Vec<str>, path: str) -> str needs { std.sys.Fs } fails { CliErr
 }
 
 /// Program entry: exit 0 on success, 1 on file errors, 2 on bad input.
-pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio, std.sys.Fs } {
-    let path = std.sys.Env.var("BLOODNOTES_FILE") ?? DEFAULT_FILE
+pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio, std.sys.Fs, std.sys.Process } {
+    let path = notes_path()
     try {
         let out = run(std.os.args(), path)?
         std.sys.Stdio.write_out(out)?
