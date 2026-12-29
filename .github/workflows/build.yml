@@ -37,6 +37,15 @@ jobs:
       - name: Blood version
         run: blood --version
 
+      - name: Lock packages (only when no package.lock is committed)
+        run: |
+          if [ ! -f package.lock ]; then blood pkg lock; cat package.lock; fi
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: package-lock
+          path: package.lock
+
       - name: Test (CLI and store)
         run: blood test src
 
@@ -104,6 +113,11 @@ jobs:
           clang --version
           lld-link --version
 
+      - name: Lock packages (only when no package.lock is committed)
+        shell: pwsh
+        run: |
+          if (-not (Test-Path package.lock)) { blood pkg lock; if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE } }
+
       - name: Test (CLI and store)
         shell: pwsh
         run: blood test src
@@ -168,6 +182,11 @@ jobs:
         run: |
           blood --version
           clang --version
+
+      - name: Lock packages (only when no package.lock is committed)
+        shell: pwsh
+        run: |
+          if (-not (Test-Path package.lock)) { blood pkg lock; if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE } }
 
       - name: Test (GUI update logic, headless)
         shell: pwsh
