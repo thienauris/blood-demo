@@ -1,4 +1,4 @@
 /// The root package `bloodnotes` (CLI and shared store) plus the `bloodnotes_ui` window app.
 Workspace {
-    members: ["gui"]
+    members: [".", "gui"]
 }
