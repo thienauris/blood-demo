@@ -1,0 +1,7 @@
+/// bloodnotes: a tiny todo/notes CLI that keeps its notes in a JSON file.
+Package {
+    name: "bloodnotes"
+    version: "0.1.0"
+    src: "src"
+    entry: "bloodnotes.main"
+}

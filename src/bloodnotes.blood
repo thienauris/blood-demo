@@ -1,0 +1,208 @@
+/// bloodnotes: add, list, finish and remove short notes stored in a JSON file.
+namespace bloodnotes
+
+/// One note in the list.
+@derive(std.Eq, std.Show, std.Json)
+pub struct Note {
+    pub id: u64
+    pub text: str
+    pub done: bool
+}
+
+/// Everything saved on disk: the notes plus the next id to hand out.
+@derive(std.Eq, std.Show, std.Json)
+pub struct Store {
+    pub next_id: u64
+    pub notes: Vec<Note>
+}
+
+/// A problem with what the user typed (exit code 2).
+pub struct CliError {
+    pub msg: str
+}
+
+/// The file used when `BLOODNOTES_FILE` is not set.
+pub const DEFAULT_FILE: str = "bloodnotes.json"
+
+/// The text printed by `bloodnotes help`.
+pub fn help_text() -> str {
+    """
+    bloodnotes - a tiny notes CLI written in Blood
+
+    Usage:
+      bloodnotes add <text...>   Add a note
+      bloodnotes list            List all notes
+      bloodnotes done <id>       Mark a note as done
+      bloodnotes remove <id>     Remove a note
+      bloodnotes stats           Show how many notes are open and done
+      bloodnotes help            Show this help
+
+    Notes are stored in ./bloodnotes.json (override with BLOODNOTES_FILE).
+
+    """
+}
+
+/// An empty store whose first note gets id 1.
+pub fn Store.new() -> Store {
+    Store { next_id: 1, notes: [] }
+}
+
+/// Adds a note and returns its id.
+pub fn Store.add(mut s: Store, text: str) -> u64 {
+    let id = s.next_id
+    s.notes.push(Note { id, text: text.clone(), done: false })
+    s.next_id = id + 1
+    id
+}
+
+/// Marks note `id` as done; false when there is no such note.
+pub fn Store.mark_done(mut s: Store, id: u64) -> bool {
+    for n in mut s.notes {
+        if n.id == id {
+            n.done = true
+            return true
+        }
+    }
+    false
+}
+
+/// Removes note `id`; false when there is no such note.
+pub fn Store.remove(mut s: Store, id: u64) -> bool {
+    let kept: Vec<Note> = []
+    let found = false
+    for n in s.notes {
+        if n.id == id {
+            found = true
+        } else {
+            kept.push(n.clone())
+        }
+    }
+    s.notes = kept
+    found
+}
+
+/// How many notes are done.
+pub fn Store.done_count(s: Store) -> u64 {
+    let count: u64 = 0
+    for n in s.notes {
+        if n.done {
+            count += 1
+        }
+    }
+    count
+}
+
+/// One line per note, e.g. `1. [x] buy milk`.
+pub fn render(s: Store) -> str {
+    if s.notes.is_empty() {
+        return "No notes yet. Add one with: bloodnotes add <text>\n"
+    }
+    let out = ""
+    for n in s.notes {
+        let mark = if n.done { "[x]" } else { "[ ]" }
+        out.push("${n.id}. $mark ${n.text}\n")
+    }
+    out
+}
+
+/// Reads the store at `path`; a missing file is an empty store.
+pub fn load(path: str) -> Store needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed, std.json.Bad } {
+    if !std.sys.Fs.exists(path)? {
+        return Store.new()
+    }
+    let text = std.sys.Fs.read_text(path)?
+    std.json.decode<Store>(text)?
+}
+
+/// Writes the store to `path` as pretty JSON.
+pub fn save(path: str, s: Store) needs { std.sys.Fs } fails { std.sys.IoError, std.json.Bad } {
+    let text = std.json.format_pretty(std.json.encode(s))?
+    text.push("\n")
+    std.sys.Fs.write(path, std.bytes.of_str(text))?
+}
+
+/// Parses a note id typed by the user.
+priv fn parse_id(args: Vec<str>) -> u64 fails { CliError } {
+    if args.len() < 2 {
+        fail CliError { msg: "missing note id" }
+    }
+    let raw = args[1].clone()
+    std.num.parse_u64(raw) catch {
+        _ => fail CliError { msg: "not a valid note id: $raw" },
+    }
+}
+
+/// Runs one command (`args` excludes the program name) against the store at `path`
+/// and returns the text to print.
+pub fn run(args: Vec<str>, path: str) -> str needs { std.sys.Fs } fails { CliError, std.sys.IoError, std.Malformed, std.json.Bad } {
+    if args.is_empty() {
+        return help_text()
+    }
+    let cmd = args[0].clone()
+    match cmd {
+        "help" | "--help" | "-h" => help_text(),
+        "list" | "ls" => render(load(path)?),
+        "stats" => {
+            let s = load(path)?
+            let total = s.notes.len()
+            let done = s.done_count()
+            "$total notes: ${total - done} open, $done done\n"
+        },
+        "add" => {
+            let text = std.text.join(args.slice(1, args.len()), " ").trim()
+            if text.is_empty() {
+                fail CliError { msg: "add needs some text" }
+            }
+            let s = load(path)?
+            let id = s.add(text)
+            save(path, s)?
+            "Added note $id.\n"
+        },
+        "done" => {
+            let id = parse_id(args)?
+            let s = load(path)?
+            if !s.mark_done(id) {
+                fail CliError { msg: "no note with id $id" }
+            }
+            save(path, s)?
+            "Marked note $id as done.\n"
+        },
+        "remove" | "rm" => {
+            let id = parse_id(args)?
+            let s = load(path)?
+            if !s.remove(id) {
+                fail CliError { msg: "no note with id $id" }
+            }
+            save(path, s)?
+            "Removed note $id.\n"
+        },
+        _ => fail CliError { msg: "unknown command: $cmd" },
+    }
+}
+
+/// Program entry: exit 0 on success, 1 on file errors, 2 on bad input.
+pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio, std.sys.Fs } {
+    let path = std.sys.Env.var("BLOODNOTES_FILE") ?? DEFAULT_FILE
+    try {
+        let out = run(std.os.args(), path)?
+        std.sys.Stdio.write_out(out)?
+        0
+    } catch {
+        CliError { msg } => {
+            std.sys.Stdio.eprintln("error: $msg (try: bloodnotes help)")
+            2
+        },
+        std.sys.IoError { .. } => {
+            std.sys.Stdio.eprintln("error: could not read or write $path")
+            1
+        },
+        std.Malformed { .. } => {
+            std.sys.Stdio.eprintln("error: $path is not valid UTF-8")
+            1
+        },
+        std.json.Bad { .. } => {
+            std.sys.Stdio.eprintln("error: $path is not a valid bloodnotes file")
+            1
+        },
+    }
+}

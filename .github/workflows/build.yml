@@ -1,0 +1,127 @@
+name: build
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+env:
+  BLOOD_VERSION: "0.0.26"
+
+jobs:
+  linux:
+    name: Linux x64 (test + build)
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Cache Blood toolchain
+        id: cache-blood
+        uses: actions/cache@v4
+        with:
+          path: ~/.blood
+          key: blood-${{ env.BLOOD_VERSION }}-linux-x86_64
+
+      - name: Install Blood ${{ env.BLOOD_VERSION }}
+        if: steps.cache-blood.outputs.cache-hit != 'true'
+        run: |
+          curl -fsSL https://raw.githubusercontent.com/anomalyco/blood/v${BLOOD_VERSION}/tools/install/install.sh -o "$RUNNER_TEMP/install.sh"
+          sh "$RUNNER_TEMP/install.sh" --version "$BLOOD_VERSION"
+
+      - name: Put Blood on PATH
+        run: |
+          echo "$HOME/.blood/bin" >> "$GITHUB_PATH"
+          clang --version | head -1
+
+      - name: Blood version
+        run: blood --version
+
+      - name: Test
+        run: blood test
+
+      - name: Build (linux-x64)
+        run: |
+          mkdir -p dist
+          blood build bloodnotes.main -o dist/bloodnotes
+
+      - name: Smoke test
+        run: |
+          export BLOODNOTES_FILE="$RUNNER_TEMP/notes.json"
+          ./dist/bloodnotes help
+          ./dist/bloodnotes add "buy milk"
+          ./dist/bloodnotes add "try Blood on Windows"
+          ./dist/bloodnotes done 1
+          ./dist/bloodnotes list
+          ./dist/bloodnotes stats
+          cat "$BLOODNOTES_FILE"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: bloodnotes-linux-x64
+          path: dist/bloodnotes
+
+  windows:
+    name: Windows x64 (native, experimental)
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up MSVC developer environment
+        uses: ilammy/msvc-dev-cmd@v1
+        with:
+          arch: amd64
+
+      - name: Cache Blood toolchain
+        id: cache-blood
+        uses: actions/cache@v4
+        with:
+          path: ${{ runner.temp }}\blood
+          key: blood-${{ env.BLOOD_VERSION }}-windows-x86_64
+
+      - name: Install Blood ${{ env.BLOOD_VERSION }}
+        if: steps.cache-blood.outputs.cache-hit != 'true'
+        shell: pwsh
+        run: |
+          $script = Join-Path $env:RUNNER_TEMP 'install.ps1'
+          Invoke-WebRequest -UseBasicParsing "https://raw.githubusercontent.com/anomalyco/blood/v$($env:BLOOD_VERSION)/tools/install/install.ps1" -OutFile $script
+          & $script -Version $env:BLOOD_VERSION -InstallRoot (Join-Path $env:RUNNER_TEMP 'blood') -NoPathUpdate
+
+      - name: Put Blood and LLVM on PATH
+        shell: pwsh
+        run: |
+          Join-Path $env:RUNNER_TEMP 'blood\bin' | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
+          'C:\Program Files\LLVM\bin' | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
+
+      - name: Tool versions
+        shell: pwsh
+        run: |
+          blood --version
+          clang --version
+          lld-link --version
+
+      - name: Test
+        shell: pwsh
+        run: blood test
+
+      - name: Build (windows-x64)
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force dist | Out-Null
+          blood build bloodnotes.main -o dist\bloodnotes.exe
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Smoke test
+        shell: pwsh
+        run: |
+          $env:BLOODNOTES_FILE = Join-Path $env:RUNNER_TEMP 'notes.json'
+          .\dist\bloodnotes.exe help
+          .\dist\bloodnotes.exe add "buy milk"
+          .\dist\bloodnotes.exe done 1
+          .\dist\bloodnotes.exe list
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: bloodnotes-windows-x64
+          path: dist/bloodnotes.exe

@@ -1,0 +1,93 @@
+/// Tests for bloodnotes: pure store logic, the CLI over an in-memory file system,
+/// and a property test over random command sequences.
+namespace bloodnotes_tests
+
+const FILE: str = "/notes.json"
+
+test "add, done and remove update the store" {
+    let s = bloodnotes.Store.new()
+    assert s.add("buy milk") == 1
+    assert s.add("write blood") == 2
+    assert s.mark_done(2)
+    assert !s.mark_done(7)
+    assert s.done_count() == 1
+    assert bloodnotes.render(s) == "1. [ ] buy milk\n2. [x] write blood\n"
+    assert s.remove(1)
+    assert !s.remove(1)
+    assert s.notes.len() == 1
+    assert s.add("third") == 3
+}
+
+test "an empty store renders a hint" {
+    assert bloodnotes.render(bloodnotes.Store.new()).starts_with("No notes yet.")
+}
+
+test "the store survives a JSON round trip" {
+    let s = bloodnotes.Store.new()
+    let _ = s.add("quote \" and backslash \\ and unicode é")
+    let _ = s.add("second")
+    let _ = s.mark_done(1)
+    let back = std.json.decode<bloodnotes.Store>(std.json.encode(s))?
+    assert back == s
+}
+
+test "the CLI adds, lists, finishes and removes notes in MemFs" {
+    provide { std.sys.MemFs } {
+        assert bloodnotes.run(["list"], FILE)?.starts_with("No notes yet.")
+        assert bloodnotes.run(["add", "buy", "milk"], FILE)? == "Added note 1.\n"
+        assert bloodnotes.run(["add", "ship", "it"], FILE)? == "Added note 2.\n"
+        assert std.sys.Fs.exists(FILE)?
+        assert bloodnotes.run(["done", "1"], FILE)? == "Marked note 1 as done.\n"
+        assert bloodnotes.run(["list"], FILE)? == "1. [x] buy milk\n2. [ ] ship it\n"
+        assert bloodnotes.run(["stats"], FILE)? == "2 notes: 1 open, 1 done\n"
+        assert bloodnotes.run(["remove", "1"], FILE)? == "Removed note 1.\n"
+        assert bloodnotes.run(["list"], FILE)? == "2. [ ] ship it\n"
+        let saved = bloodnotes.load(FILE)?
+        assert saved.next_id == 3
+    }
+}
+
+test "the CLI rejects bad input" {
+    provide { std.sys.MemFs } {
+        assert (try bloodnotes.run(["frobnicate"], FILE)).is_err()
+        assert (try bloodnotes.run(["add"], FILE)).is_err()
+        assert (try bloodnotes.run(["done"], FILE)).is_err()
+        assert (try bloodnotes.run(["done", "abc"], FILE)).is_err()
+        assert (try bloodnotes.run(["remove", "42"], FILE)).is_err()
+        assert bloodnotes.run([], FILE)?.contains("Usage:")
+    }
+}
+
+test "a corrupt notes file is reported" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.write(FILE, b"not json")?
+        assert (try bloodnotes.load(FILE)).is_err()
+    }
+}
+
+test "random command sequences keep ids unique and survive JSON" (seed: u64, mut t: std.Tape) {
+    let s = bloodnotes.Store.new()
+    let live: u64 = 0
+    let steps = t.pick(30)
+    for _ in 0..steps {
+        let op = t.pick(3)
+        let k = t.pick(40)
+        if op == 0 {
+            let _ = s.add("note $k")
+            live += 1
+        } else if op == 1 {
+            if s.remove(k) {
+                live -= 1
+            }
+        } else {
+            let _ = s.mark_done(k)
+        }
+    }
+    assert s.notes.len() == live
+    assert s.done_count() <= live
+    for i in 1..s.notes.len() {
+        assert s.notes[i - 1].id < s.notes[i].id
+    }
+    let back = std.json.decode<bloodnotes.Store>(std.json.encode(s))?
+    assert back == s
+}
